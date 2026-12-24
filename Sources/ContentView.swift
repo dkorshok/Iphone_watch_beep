@@ -127,7 +127,7 @@ struct ScheduleConfig: Codable {
     }
 }
 
-struct WeeklySlot {
+struct WeeklySlot: Hashable {
     let weekday: Int
     let hour: Int
     let minute: Int
@@ -737,62 +737,81 @@ final class ScheduleManager: ObservableObject {
         statusText = "Заплановано чергу: " + String(dates.count) + " (гучність " + String(volumePercent) + "%). Найближчий: " + formatter.string(from: firstDate)
     }
 
-    private func computeWeeklySlots() -> [WeeklySlot] {
+    private func nextWeekday(after weekday: Int) -> Int {
+        weekday == 7 ? 1 : (weekday + 1)
+    }
+
+    private func offsetMinutesSequence() -> [Int] {
         let step = max(1, config.intervalMinutes)
         let startTotal = config.startHour * 60 + config.startMinute
-        let endTotal = config.endHour * 60 + config.endMinute
-        guard startTotal <= endTotal, !config.selectedWeekdays.isEmpty else {
+        let rawEndTotal = config.endHour * 60 + config.endMinute
+        // Якщо кінець менший за початок (наприклад, 09:00 → 00:00), вікно переходить через північ
+        let spanEnd = rawEndTotal < startTotal ? (rawEndTotal + 1440) : rawEndTotal
+
+        var offsets: [Int] = []
+        var current = startTotal
+        while current <= spanEnd {
+            offsets.append(current)
+            current += step
+        }
+        return offsets
+    }
+
+    private func computeWeeklySlots() -> [WeeklySlot] {
+        guard !config.selectedWeekdays.isEmpty else {
             return []
         }
 
+        let offsets = offsetMinutesSequence()
         let sortedDays = config.selectedWeekdays.sorted()
+        var seen = Set<WeeklySlot>()
         var slots: [WeeklySlot] = []
 
         for weekday in sortedDays {
-            var minuteOfDay = startTotal
-            while minuteOfDay <= endTotal {
-                let hour = minuteOfDay / 60
-                let minute = minuteOfDay % 60
-                slots.append(WeeklySlot(weekday: weekday, hour: hour, minute: minute))
-                minuteOfDay += step
+            for totalMinutes in offsets {
+                let targetDay = totalMinutes >= 1440 ? nextWeekday(after: weekday) : weekday
+                let wrapped = totalMinutes % 1440
+                let slot = WeeklySlot(weekday: targetDay, hour: wrapped / 60, minute: wrapped % 60)
+                if seen.insert(slot).inserted {
+                    slots.append(slot)
+                }
             }
         }
         return slots
     }
 
     private func computeUpcomingDates(limit: Int) -> [Date] {
-        let step = max(1, config.intervalMinutes)
-        let startTotal = config.startHour * 60 + config.startMinute
-        let endTotal = config.endHour * 60 + config.endMinute
-        guard startTotal <= endTotal, !config.selectedWeekdays.isEmpty else {
+        guard !config.selectedWeekdays.isEmpty else {
             return []
         }
 
+        let offsets = offsetMinutesSequence()
         let calendar = Calendar.current
         let now = Date()
         let todayStart = calendar.startOfDay(for: now)
+        var seen = Set<Date>()
         var result: [Date] = []
 
-        for dayOffset in 0..<35 {
-            guard let day = calendar.date(byAdding: .day, value: dayOffset, to: todayStart) else { continue }
-            let weekday = calendar.component(.weekday, from: day)
+        for dayOffset in -1..<35 {
+            guard let anchorDay = calendar.date(byAdding: .day, value: dayOffset, to: todayStart) else { continue }
+            let weekday = calendar.component(.weekday, from: anchorDay)
             guard config.selectedWeekdays.contains(weekday) else { continue }
 
-            var minuteOfDay = startTotal
-            while minuteOfDay <= endTotal {
-                let hour = minuteOfDay / 60
-                let minute = minuteOfDay % 60
-                if let fireDate = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day),
-                   fireDate > now {
-                    result.append(fireDate)
-                    if result.count >= limit {
-                        return result
-                    }
+            for totalMinutes in offsets {
+                let extraDays = totalMinutes / 1440
+                let wrapped = totalMinutes % 1440
+                guard let targetDay = calendar.date(byAdding: .day, value: extraDays, to: anchorDay),
+                      let fireDate = calendar.date(bySettingHour: wrapped / 60, minute: wrapped % 60, second: 0, of: targetDay),
+                      fireDate > now,
+                      seen.insert(fireDate).inserted else {
+                    continue
                 }
-                minuteOfDay += step
+                result.append(fireDate)
             }
         }
-        return result
+
+        result.sort()
+        return Array(result.prefix(limit))
     }
 }
 
