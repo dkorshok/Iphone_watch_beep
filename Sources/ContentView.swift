@@ -5,6 +5,14 @@ import UserNotifications
 
 enum SoundChoice: String, CaseIterable, Identifiable, Codable {
     case watchBeep
+    case singleCrispBeep
+    case tripleAlarm
+    case retroMelody
+    case softChime
+    case buzzerAlarm
+    case quartzHourlyShifted
+    case radioTimePips
+    case churchBell
     case customFile
 
     var id: String { rawValue }
@@ -12,11 +20,61 @@ enum SoundChoice: String, CaseIterable, Identifiable, Codable {
     var title: String {
         switch self {
         case .watchBeep:
-            return "Наручний годинник (стандартний)"
+            return "Наручний годинник (подвійний, стандартний)"
+        case .singleCrispBeep:
+            return "Одиночний кварцовий сигнал"
+        case .tripleAlarm:
+            return "Потрійний будильник (пік-пік-пік)"
+        case .retroMelody:
+            return "Ретро-мелодія годинника (4 ноти)"
+        case .softChime:
+            return "М'який дзвіночок (2 тони)"
+        case .buzzerAlarm:
+            return "Будильник Buzzer (зумер)"
+        case .quartzHourlyShifted:
+            return "Щогодинний ретро-кварц (зміщена тональність)"
+        case .radioTimePips:
+            return "Радіосигнал часу (два коротких, один довгий)"
+        case .churchBell:
+            return "Церковний дзвін"
         case .customFile:
-            return "Альтернативний сигнал"
+            return "Альтернативний сигнал (свій файл)"
         }
     }
+
+    var baseFilePrefix: String? {
+        switch self {
+        case .watchBeep:
+            return "watch_beep"
+        case .singleCrispBeep:
+            return "single_beep"
+        case .tripleAlarm:
+            return "triple_alarm"
+        case .retroMelody:
+            return "retro_melody"
+        case .softChime:
+            return "soft_chime"
+        case .buzzerAlarm:
+            return "buzzer_alarm"
+        case .quartzHourlyShifted:
+            return "quartz_hourly_shifted"
+        case .radioTimePips:
+            return "radio_time_pips"
+        case .churchBell:
+            return "church_bell"
+        case .customFile:
+            return nil
+        }
+    }
+}
+
+struct ToneNote {
+    let start: Double
+    let end: Double
+    let frequency: Double
+    let harmonicMix: Double
+    let gain: Double
+    let fade: Double
 }
 
 struct ScheduleConfig: Codable {
@@ -28,8 +86,41 @@ struct ScheduleConfig: Codable {
     var endMinute: Int = 0
     var intervalMinutes: Int = 60
     var soundChoice: SoundChoice = .watchBeep
+    /// Відносний рівень гучності сигналу всередині файлу: від 0.1 (10%) до 1.5 (150% із м'яким лімітером)
+    var signalVolume: Double = 1.0
     var alternativeFileName: String = "custom_alert.caf"
     var importedDisplayName: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case selectedWeekdays
+        case startHour
+        case startMinute
+        case endHour
+        case endMinute
+        case intervalMinutes
+        case soundChoice
+        case signalVolume
+        case alternativeFileName
+        case importedDisplayName
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        selectedWeekdays = try c.decodeIfPresent(Set<Int>.self, forKey: .selectedWeekdays) ?? [2, 3, 4, 5, 6]
+        startHour = try c.decodeIfPresent(Int.self, forKey: .startHour) ?? 9
+        startMinute = try c.decodeIfPresent(Int.self, forKey: .startMinute) ?? 0
+        endHour = try c.decodeIfPresent(Int.self, forKey: .endHour) ?? 18
+        endMinute = try c.decodeIfPresent(Int.self, forKey: .endMinute) ?? 0
+        intervalMinutes = try c.decodeIfPresent(Int.self, forKey: .intervalMinutes) ?? 60
+        soundChoice = try c.decodeIfPresent(SoundChoice.self, forKey: .soundChoice) ?? .watchBeep
+        signalVolume = try c.decodeIfPresent(Double.self, forKey: .signalVolume) ?? 1.0
+        alternativeFileName = try c.decodeIfPresent(String.self, forKey: .alternativeFileName) ?? "custom_alert.caf"
+        importedDisplayName = try c.decodeIfPresent(String.self, forKey: .importedDisplayName)
+    }
 }
 
 struct WeeklySlot {
@@ -39,8 +130,8 @@ struct WeeklySlot {
 }
 
 enum SoundLibrary {
-    static let watchBeepFileName = "watch_beep.caf"
-    static let importedFileName = "custom_alert.caf"
+    static let rawImportedFileName = "custom_alert_raw.caf"
+    static let sampleRate: Double = 44100
 
     static var soundsDirectory: URL {
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
@@ -53,15 +144,195 @@ enum SoundLibrary {
         soundsDirectory.appendingPathComponent(fileName)
     }
 
-    static func ensureWatchBeepExists() throws -> URL {
-        let url = soundURL(for: watchBeepFileName)
-        if FileManager.default.fileExists(atPath: url.path) {
-            return url
+    static func volumePercent(for volume: Double) -> Int {
+        max(10, min(150, Int((volume * 100.0).rounded())))
+    }
+
+    /// Повертає ім'я файлу з урахуванням рівня гучності (iOS кешує звук сповіщення за іменем файлу)
+    static func notificationFileName(for choice: SoundChoice, volume: Double, fallbackName: String) -> String {
+        let pct = volumePercent(for: volume)
+        if let prefix = choice.baseFilePrefix {
+            return prefix + "_v" + String(pct) + ".caf"
+        }
+        let rawURL = soundURL(for: rawImportedFileName)
+        if FileManager.default.fileExists(atPath: rawURL.path) {
+            return "custom_alert_v" + String(pct) + ".caf"
+        }
+        let trimmed = fallbackName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? ("watch_beep_v" + String(pct) + ".caf") : trimmed
+    }
+
+    /// Генерує або оновлює .caf файл із запеченим рівнем гучності (0.10–1.50)
+    static func prepareNotificationSound(
+        choice: SoundChoice,
+        volume: Double,
+        fallbackName: String
+    ) throws -> String {
+        let targetName = notificationFileName(for: choice, volume: volume, fallbackName: fallbackName)
+        let targetURL = soundURL(for: targetName)
+        let gain = max(0.1, min(1.5, volume))
+
+        if choice != .customFile {
+            switch choice {
+            case .buzzerAlarm:
+                try renderBuzzerCaf(to: targetURL, gain: gain)
+            case .churchBell:
+                try renderChurchBellCaf(to: targetURL, gain: gain)
+            default:
+                let recipe = toneRecipe(for: choice)
+                try renderCaf(to: targetURL, duration: recipe.duration, notes: recipe.notes, masterGain: gain)
+            }
+            return targetName
         }
 
-        let sampleRate: Double = 44100
-        let totalDuration: Double = 0.42
-        let frameCount = AVAudioFrameCount(sampleRate * totalDuration)
+        let rawURL = soundURL(for: rawImportedFileName)
+        if FileManager.default.fileExists(atPath: rawURL.path) {
+            try renderScaledCaf(from: rawURL, to: targetURL, gain: gain)
+            return targetName
+        }
+
+        if let bundleURL = Bundle.main.url(forResource: targetName, withExtension: nil) {
+            try renderScaledCaf(from: bundleURL, to: targetURL, gain: gain)
+            return targetName
+        }
+
+        try renderCaf(
+            to: targetURL,
+            duration: toneRecipe(for: .watchBeep).duration,
+            notes: toneRecipe(for: .watchBeep).notes,
+            masterGain: gain
+        )
+        return targetName
+    }
+
+    private static func applyGainAndSoftLimit(_ sample: Double, gain: Double) -> Int16 {
+        let scaled = sample * gain
+        // М'який обмежувач tanh не дає сигналу хрипіти при підсиленні понад 100%
+        let limited = abs(scaled) > 0.92 ? tanh(scaled) : scaled
+        let clamped = max(-1.0, min(1.0, limited))
+        return Int16(clamped * Double(Int16.max))
+    }
+
+    private static func renderScaledCaf(from sourceURL: URL, to destinationURL: URL, gain: Double) throws {
+        let inputFile = try AVAudioFile(forReading: sourceURL)
+        let format = inputFile.processingFormat
+        let frameCount = AVAudioFrameCount(inputFile.length)
+        guard frameCount > 0,
+              let inputBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
+            throw NSError(domain: "SoundLibrary", code: 5, userInfo: [
+                NSLocalizedDescriptionKey: "Не вдалося прочитати аудіофайл для зміни гучності"
+            ])
+        }
+        try inputFile.read(into: inputBuffer)
+
+        guard let outFormat = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: format.sampleRate,
+            channels: 1,
+            interleaved: false
+        ),
+        let outBuffer = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: inputBuffer.frameLength),
+        let outSamples = outBuffer.int16ChannelData?[0] else {
+            throw NSError(domain: "SoundLibrary", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Не вдалося створити вихідний буфер"
+            ])
+        }
+
+        outBuffer.frameLength = inputBuffer.frameLength
+        let channelCount = Int(format.channelCount)
+
+        if let floatChannels = inputBuffer.floatChannelData {
+            for i in 0..<Int(inputBuffer.frameLength) {
+                var sum: Double = 0
+                for ch in 0..<channelCount {
+                    sum += Double(floatChannels[ch][i])
+                }
+                let mono = sum / Double(max(1, channelCount))
+                outSamples[i] = applyGainAndSoftLimit(mono, gain: gain)
+            }
+        } else if let int16Channels = inputBuffer.int16ChannelData {
+            for i in 0..<Int(inputBuffer.frameLength) {
+                var sum: Double = 0
+                for ch in 0..<channelCount {
+                    sum += Double(int16Channels[ch][i]) / Double(Int16.max)
+                }
+                let mono = sum / Double(max(1, channelCount))
+                outSamples[i] = applyGainAndSoftLimit(mono, gain: gain)
+            }
+        }
+
+        try writePCMBuffer(outBuffer, to: destinationURL, sampleRate: format.sampleRate)
+    }
+
+    private static func toneRecipe(for choice: SoundChoice) -> (duration: Double, notes: [ToneNote]) {
+        switch choice {
+        case .watchBeep:
+            return (
+                duration: 0.42,
+                notes: [
+                    ToneNote(start: 0.02, end: 0.095, frequency: 4096.0, harmonicMix: 0.18, gain: 0.65, fade: 0.004),
+                    ToneNote(start: 0.17, end: 0.245, frequency: 4096.0, harmonicMix: 0.18, gain: 0.65, fade: 0.004)
+                ]
+            )
+        case .singleCrispBeep:
+            return (
+                duration: 0.26,
+                notes: [
+                    ToneNote(start: 0.02, end: 0.14, frequency: 3951.0, harmonicMix: 0.16, gain: 0.68, fade: 0.004)
+                ]
+            )
+        case .tripleAlarm:
+            return (
+                duration: 0.56,
+                notes: [
+                    ToneNote(start: 0.02, end: 0.085, frequency: 4186.0, harmonicMix: 0.22, gain: 0.66, fade: 0.003),
+                    ToneNote(start: 0.145, end: 0.21, frequency: 4186.0, harmonicMix: 0.22, gain: 0.66, fade: 0.003),
+                    ToneNote(start: 0.27, end: 0.335, frequency: 4186.0, harmonicMix: 0.22, gain: 0.66, fade: 0.003)
+                ]
+            )
+        case .retroMelody:
+            return (
+                duration: 0.78,
+                notes: [
+                    ToneNote(start: 0.02, end: 0.15, frequency: 2093.0, harmonicMix: 0.15, gain: 0.62, fade: 0.006),
+                    ToneNote(start: 0.18, end: 0.31, frequency: 2637.0, harmonicMix: 0.15, gain: 0.62, fade: 0.006),
+                    ToneNote(start: 0.34, end: 0.47, frequency: 3136.0, harmonicMix: 0.15, gain: 0.62, fade: 0.006),
+                    ToneNote(start: 0.50, end: 0.68, frequency: 4186.0, harmonicMix: 0.15, gain: 0.64, fade: 0.008)
+                ]
+            )
+        case .softChime:
+            return (
+                duration: 0.72,
+                notes: [
+                    ToneNote(start: 0.02, end: 0.30, frequency: 1568.0, harmonicMix: 0.06, gain: 0.60, fade: 0.015),
+                    ToneNote(start: 0.26, end: 0.66, frequency: 2093.0, harmonicMix: 0.05, gain: 0.58, fade: 0.02)
+                ]
+            )
+        case .quartzHourlyShifted:
+            return (
+                duration: 0.34,
+                notes: [
+                    ToneNote(start: 0.02, end: 0.085, frequency: 3520.0, harmonicMix: 0.20, gain: 0.66, fade: 0.003),
+                    ToneNote(start: 0.145, end: 0.21, frequency: 3520.0, harmonicMix: 0.20, gain: 0.66, fade: 0.003)
+                ]
+            )
+        case .radioTimePips:
+            return (
+                duration: 1.55,
+                notes: [
+                    ToneNote(start: 0.05, end: 0.15, frequency: 1000.0, harmonicMix: 0.02, gain: 0.68, fade: 0.005),
+                    ToneNote(start: 0.45, end: 0.55, frequency: 1000.0, harmonicMix: 0.02, gain: 0.68, fade: 0.005),
+                    ToneNote(start: 0.85, end: 1.35, frequency: 1000.0, harmonicMix: 0.02, gain: 0.72, fade: 0.008)
+                ]
+            )
+        case .buzzerAlarm, .churchBell, .customFile:
+            return (duration: 0.1, notes: [])
+        }
+    }
+
+    private static func renderBuzzerCaf(to url: URL, gain: Double) throws {
+        let duration: Double = 1.15
+        let frameCount = AVAudioFrameCount(sampleRate * duration)
 
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatInt16,
@@ -77,31 +348,125 @@ enum SoundLibrary {
         }
 
         buffer.frameLength = frameCount
-        let frequency: Double = 4096.0
-        let pulses: [(start: Double, end: Double)] = [
-            (0.02, 0.095),
-            (0.17, 0.245)
+        let bursts: [(start: Double, end: Double)] = [
+            (0.02, 0.48),
+            (0.60, 1.06)
         ]
-        let fadeDuration: Double = 0.004
+        let fade: Double = 0.005
+        let baseFreq: Double = 240.0
 
         for i in 0..<Int(frameCount) {
             let t = Double(i) / sampleRate
-            var envelope: Double = 0
+            var sampleValue: Double = 0
 
-            for pulse in pulses where t >= pulse.start && t <= pulse.end {
-                let fromStart = t - pulse.start
-                let toEnd = pulse.end - t
-                let fadeIn = min(1.0, fromStart / fadeDuration)
-                let fadeOut = min(1.0, toEnd / fadeDuration)
-                envelope = min(fadeIn, fadeOut)
+            for burst in bursts where t >= burst.start && t <= burst.end {
+                let fadeIn = min(1.0, (t - burst.start) / fade)
+                let fadeOut = min(1.0, (burst.end - t) / fade)
+                let envelope = min(fadeIn, fadeOut)
+                let buzz = sin(2.0 * .pi * baseFreq * t)
+                    + 0.55 * sin(2.0 * .pi * (baseFreq * 3.0) * t)
+                    + 0.35 * sin(2.0 * .pi * (baseFreq * 5.0) * t)
+                    + 0.22 * sin(2.0 * .pi * (baseFreq * 7.0) * t)
+                let am = 0.78 + 0.22 * sin(2.0 * .pi * 32.0 * t)
+                sampleValue = buzz * 0.42 * am * envelope
                 break
             }
 
-            let wave = sin(2.0 * .pi * frequency * t) + 0.18 * sin(2.0 * .pi * (frequency * 3.0) * t)
-            let value = max(-1.0, min(1.0, wave * 0.65 * envelope))
-            samples[i] = Int16(value * Double(Int16.max))
+            samples[i] = applyGainAndSoftLimit(sampleValue, gain: gain)
         }
 
+        try writePCMBuffer(buffer, to: url, sampleRate: sampleRate)
+    }
+
+    private static func renderChurchBellCaf(to url: URL, gain: Double) throws {
+        let duration: Double = 2.8
+        let frameCount = AVAudioFrameCount(sampleRate * duration)
+
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: false
+        ),
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount),
+        let samples = buffer.int16ChannelData?[0] else {
+            throw NSError(domain: "SoundLibrary", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Не вдалося підготувати аудіобуфер"
+            ])
+        }
+
+        buffer.frameLength = frameCount
+        let fundamental: Double = 293.66
+        let partials: [(ratio: Double, amp: Double, decay: Double)] = [
+            (0.5, 0.38, 0.95),
+            (1.0, 0.46, 1.35),
+            (1.189, 0.30, 1.65),
+            (1.498, 0.20, 2.15),
+            (2.0, 0.24, 2.65),
+            (2.756, 0.11, 4.10)
+        ]
+
+        for i in 0..<Int(frameCount) {
+            let t = Double(i) / sampleRate
+            let onset = t - 0.015
+            var value: Double = 0
+
+            if onset >= 0 {
+                let attack = min(1.0, onset / 0.008)
+                let shimmer = 1.0 + 0.04 * sin(2.0 * .pi * 2.2 * onset)
+                for p in partials {
+                    value += sin(2.0 * .pi * (fundamental * p.ratio) * onset) * p.amp * exp(-p.decay * onset)
+                }
+                let endFade = min(1.0, max(0.0, (duration - t) / 0.12))
+                value *= 0.56 * attack * shimmer * endFade
+            }
+
+            samples[i] = applyGainAndSoftLimit(value, gain: gain)
+        }
+
+        try writePCMBuffer(buffer, to: url, sampleRate: sampleRate)
+    }
+
+    private static func renderCaf(to url: URL, duration: Double, notes: [ToneNote], masterGain: Double) throws {
+        let frameCount = AVAudioFrameCount(sampleRate * duration)
+
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: false
+        ),
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount),
+        let samples = buffer.int16ChannelData?[0] else {
+            throw NSError(domain: "SoundLibrary", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Не вдалося підготувати аудіобуфер"
+            ])
+        }
+
+        buffer.frameLength = frameCount
+
+        for i in 0..<Int(frameCount) {
+            let t = Double(i) / sampleRate
+            var mix: Double = 0
+
+            for note in notes where t >= note.start && t <= note.end {
+                let fromStart = t - note.start
+                let toEnd = note.end - t
+                let fadeIn = min(1.0, fromStart / note.fade)
+                let fadeOut = min(1.0, toEnd / note.fade)
+                let envelope = min(fadeIn, fadeOut)
+                let wave = sin(2.0 * .pi * note.frequency * t)
+                    + note.harmonicMix * sin(2.0 * .pi * (note.frequency * 3.0) * t)
+                mix += wave * note.gain * envelope
+            }
+
+            samples[i] = applyGainAndSoftLimit(mix, gain: masterGain)
+        }
+
+        try writePCMBuffer(buffer, to: url, sampleRate: sampleRate)
+    }
+
+    private static func writePCMBuffer(_ buffer: AVAudioPCMBuffer, to url: URL, sampleRate: Double) throws {
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: sampleRate,
@@ -117,7 +482,6 @@ enum SoundLibrary {
             interleaved: false
         )
         try file.write(from: buffer)
-        return url
     }
 
     static func importAlternativeSound(from sourceURL: URL) async throws -> URL {
@@ -128,7 +492,7 @@ enum SoundLibrary {
             }
         }
 
-        let destinationURL = soundURL(for: importedFileName)
+        let destinationURL = soundURL(for: rawImportedFileName)
         try? FileManager.default.removeItem(at: destinationURL)
 
         let asset = AVURLAsset(url: sourceURL)
@@ -147,7 +511,7 @@ enum SoundLibrary {
 
         let readerSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 44100,
+            AVSampleRateKey: sampleRate,
             AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 16,
             AVLinearPCMIsBigEndianKey: false,
@@ -207,21 +571,19 @@ final class ScheduleManager: ObservableObject {
         } else {
             self.config = ScheduleConfig()
         }
-        _ = try? SoundLibrary.ensureWatchBeepExists()
-    }
-
-    var activeSoundFileName: String {
-        switch config.soundChoice {
-        case .watchBeep:
-            return SoundLibrary.watchBeepFileName
-        case .customFile:
-            let trimmed = config.alternativeFileName.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? SoundLibrary.watchBeepFileName : trimmed
-        }
+        _ = try? SoundLibrary.prepareNotificationSound(
+            choice: config.soundChoice,
+            volume: config.signalVolume,
+            fallbackName: config.alternativeFileName
+        )
     }
 
     var weeklySlotCount: Int {
         computeWeeklySlots().count
+    }
+
+    var volumePercent: Int {
+        SoundLibrary.volumePercent(for: config.signalVolume)
     }
 
     private func save() {
@@ -232,23 +594,16 @@ final class ScheduleManager: ObservableObject {
 
     func previewActiveSound() {
         do {
-            _ = try SoundLibrary.ensureWatchBeepExists()
-            let fileName = activeSoundFileName
-            let localURL = SoundLibrary.soundURL(for: fileName)
-            let urlToPlay: URL
-
-            if FileManager.default.fileExists(atPath: localURL.path) {
-                urlToPlay = localURL
-            } else if let bundleURL = Bundle.main.url(forResource: fileName, withExtension: nil) {
-                urlToPlay = bundleURL
-            } else {
-                statusText = "Файл " + fileName + " не знайдено"
-                return
-            }
-
+            let fileName = try SoundLibrary.prepareNotificationSound(
+                choice: config.soundChoice,
+                volume: config.signalVolume,
+                fallbackName: config.alternativeFileName
+            )
+            let urlToPlay = SoundLibrary.soundURL(for: fileName)
             try AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
             try AVAudioSession.sharedInstance().setActive(true)
             previewPlayer = try AVAudioPlayer(contentsOf: urlToPlay)
+            previewPlayer?.volume = 1.0
             previewPlayer?.play()
         } catch {
             statusText = "Не вдалося відтворити: " + error.localizedDescription
@@ -258,9 +613,13 @@ final class ScheduleManager: ObservableObject {
     func importSound(from url: URL) async {
         do {
             _ = try await SoundLibrary.importAlternativeSound(from: url)
-            config.alternativeFileName = SoundLibrary.importedFileName
             config.importedDisplayName = url.lastPathComponent
             config.soundChoice = .customFile
+            _ = try SoundLibrary.prepareNotificationSound(
+                choice: .customFile,
+                volume: config.signalVolume,
+                fallbackName: config.alternativeFileName
+            )
             statusText = "Імпортовано: " + url.lastPathComponent
         } catch {
             statusText = "Помилка імпорту: " + error.localizedDescription
@@ -268,8 +627,6 @@ final class ScheduleManager: ObservableObject {
     }
 
     func applySchedule() async {
-        _ = try? SoundLibrary.ensureWatchBeepExists()
-
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()
 
@@ -295,13 +652,24 @@ final class ScheduleManager: ObservableObject {
             return
         }
 
-        let fileName = activeSoundFileName
+        let fileName: String
+        do {
+            fileName = try SoundLibrary.prepareNotificationSound(
+                choice: config.soundChoice,
+                volume: config.signalVolume,
+                fallbackName: config.alternativeFileName
+            )
+        } catch {
+            statusText = "Помилка підготовки звуку: " + error.localizedDescription
+            return
+        }
+
         let sound = UNNotificationSound(named: UNNotificationSoundName(fileName))
         let bodyText: String
-        if config.soundChoice == .watchBeep {
-            bodyText = "Сигнал наручного годинника"
-        } else {
+        if config.soundChoice == .customFile {
             bodyText = "Альтернативний сигнал: " + (config.importedDisplayName ?? fileName)
+        } else {
+            bodyText = config.soundChoice.title
         }
 
         if weeklySlots.count <= maxWeeklyTriggers {
@@ -325,7 +693,7 @@ final class ScheduleManager: ObservableObject {
                 try? await center.add(request)
             }
 
-            statusText = "Нескінченний тижневий режим: " + String(weeklySlots.count) + " сигналів щотижня"
+            statusText = "Нескінченний режим: " + String(weeklySlots.count) + " сигналів/тиждень, гучність " + String(volumePercent) + "%"
             return
         }
 
@@ -355,7 +723,7 @@ final class ScheduleManager: ObservableObject {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "uk_UA")
         formatter.dateFormat = "d MMM, HH:mm"
-        statusText = "Заплановано чергу: " + String(dates.count) + " (на тиждень " + String(weeklySlots.count) + " > 64). Найближчий: " + formatter.string(from: firstDate)
+        statusText = "Заплановано чергу: " + String(dates.count) + " (гучність " + String(volumePercent) + "%). Найближчий: " + formatter.string(from: firstDate)
     }
 
     private func computeWeeklySlots() -> [WeeklySlot] {
@@ -507,12 +875,26 @@ struct ContentView: View {
                         }
                     }
 
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Гучність сигналу")
+                            Spacer()
+                            Text(String(manager.volumePercent) + "%")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $manager.config.signalVolume, in: 0.1...1.5, step: 0.05)
+                        Text("Рівень запікається прямо в аудіофайл (10–150%) окремо від повзунка гучності iPhone. Після зміни натисніть «Зберегти й оновити розклад».")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
                     if manager.config.soundChoice == .customFile {
                         Button("Вибрати аудіо з «Файлів»") {
                             isImportingAudio = true
                         }
                         if let imported = manager.config.importedDisplayName {
-                            Text("Завантажено: " + imported + " → custom_alert.caf")
+                            Text("Завантажено: " + imported)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
