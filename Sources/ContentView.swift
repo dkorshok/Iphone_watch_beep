@@ -32,6 +32,12 @@ struct ScheduleConfig: Codable {
     var importedDisplayName: String? = nil
 }
 
+struct WeeklySlot {
+    let weekday: Int
+    let hour: Int
+    let minute: Int
+}
+
 enum SoundLibrary {
     static let watchBeepFileName = "watch_beep.caf"
     static let importedFileName = "custom_alert.caf"
@@ -190,7 +196,8 @@ final class ScheduleManager: ObservableObject {
     @Published var statusText: String = "Ще не заплановано"
 
     private let storageKey = "sound_schedule_config_v2"
-    private let maxNotifications = 60
+    private let maxWeeklyTriggers = 64
+    private let maxFallbackNotifications = 60
     private var previewPlayer: AVAudioPlayer?
 
     init() {
@@ -211,6 +218,10 @@ final class ScheduleManager: ObservableObject {
             let trimmed = config.alternativeFileName.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? SoundLibrary.watchBeepFileName : trimmed
         }
+    }
+
+    var weeklySlotCount: Int {
+        computeWeeklySlots().count
     }
 
     private func save() {
@@ -278,24 +289,57 @@ final class ScheduleManager: ObservableObject {
             return
         }
 
-        let dates = computeUpcomingDates(limit: maxNotifications)
-        guard let firstDate = dates.first else {
+        let weeklySlots = computeWeeklySlots()
+        guard !weeklySlots.isEmpty else {
             statusText = "Перевірте вибрані дні та межі годин"
             return
         }
 
         let fileName = activeSoundFileName
         let sound = UNNotificationSound(named: UNNotificationSoundName(fileName))
-        let calendar = Calendar.current
+        let bodyText: String
+        if config.soundChoice == .watchBeep {
+            bodyText = "Сигнал наручного годинника"
+        } else {
+            bodyText = "Альтернативний сигнал: " + (config.importedDisplayName ?? fileName)
+        }
 
+        if weeklySlots.count <= maxWeeklyTriggers {
+            for (index, slot) in weeklySlots.enumerated() {
+                let content = UNMutableNotificationContent()
+                content.title = "Beep-beep repeater"
+                content.body = bodyText
+                content.sound = sound
+
+                var comps = DateComponents()
+                comps.weekday = slot.weekday
+                comps.hour = slot.hour
+                comps.minute = slot.minute
+
+                let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+                let request = UNNotificationRequest(
+                    identifier: "weekly-sound-" + String(index),
+                    content: content,
+                    trigger: trigger
+                )
+                try? await center.add(request)
+            }
+
+            statusText = "Нескінченний тижневий режим: " + String(weeklySlots.count) + " сигналів щотижня"
+            return
+        }
+
+        let dates = computeUpcomingDates(limit: maxFallbackNotifications)
+        guard let firstDate = dates.first else {
+            statusText = "Перевірте вибрані дні та межі годин"
+            return
+        }
+
+        let calendar = Calendar.current
         for (index, date) in dates.enumerated() {
             let content = UNMutableNotificationContent()
-            content.title = "Сигнал за розкладом"
-            if config.soundChoice == .watchBeep {
-                content.body = "Сигнал наручного годинника"
-            } else {
-                content.body = "Альтернативний сигнал: " + (config.importedDisplayName ?? fileName)
-            }
+            content.title = "Beep-beep repeater"
+            content.body = bodyText
             content.sound = sound
 
             let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
@@ -311,7 +355,30 @@ final class ScheduleManager: ObservableObject {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "uk_UA")
         formatter.dateFormat = "d MMM, HH:mm"
-        statusText = "Заплановано: " + String(dates.count) + ". Найближчий: " + formatter.string(from: firstDate)
+        statusText = "Заплановано чергу: " + String(dates.count) + " (на тиждень " + String(weeklySlots.count) + " > 64). Найближчий: " + formatter.string(from: firstDate)
+    }
+
+    private func computeWeeklySlots() -> [WeeklySlot] {
+        let step = max(1, config.intervalMinutes)
+        let startTotal = config.startHour * 60 + config.startMinute
+        let endTotal = config.endHour * 60 + config.endMinute
+        guard startTotal <= endTotal, !config.selectedWeekdays.isEmpty else {
+            return []
+        }
+
+        let sortedDays = config.selectedWeekdays.sorted()
+        var slots: [WeeklySlot] = []
+
+        for weekday in sortedDays {
+            var minuteOfDay = startTotal
+            while minuteOfDay <= endTotal {
+                let hour = minuteOfDay / 60
+                let minute = minuteOfDay % 60
+                slots.append(WeeklySlot(weekday: weekday, hour: hour, minute: minute))
+                minuteOfDay += step
+            }
+        }
+        return slots
     }
 
     private func computeUpcomingDates(limit: Int) -> [Date] {
@@ -424,6 +491,13 @@ struct ContentView: View {
                         in: 5...360,
                         step: 5
                     )
+                    Text(
+                        manager.weeklySlotCount <= 64
+                            ? "Сигналів на тиждень: " + String(manager.weeklySlotCount) + " (нескінченний повтор)"
+                            : "Сигналів на тиждень: " + String(manager.weeklySlotCount) + " (> 64, черга по 60)"
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 }
 
                 Section("Звуковий сигнал") {
@@ -461,7 +535,7 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Графік звуку")
+            .navigationTitle("Beep-beep repeater")
             .fileImporter(
                 isPresented: $isImportingAudio,
                 allowedContentTypes: [.audio],
@@ -472,7 +546,7 @@ struct ContentView: View {
                 }
             }
             .onChange(of: scenePhase) { newPhase in
-                if newPhase == .active && manager.config.isEnabled {
+                if newPhase == .active && manager.config.isEnabled && manager.weeklySlotCount > 64 {
                     Task { await manager.applySchedule() }
                 }
             }
