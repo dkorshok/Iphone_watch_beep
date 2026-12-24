@@ -21,7 +21,6 @@ enum SoundChoice: String, CaseIterable, Identifiable, Codable {
 
 struct ScheduleConfig: Codable {
     var isEnabled: Bool = false
-    /// 1 = неділя, 2 = понеділок, ..., 7 = субота (стандарт Calendar)
     var selectedWeekdays: Set<Int> = [2, 3, 4, 5, 6]
     var startHour: Int = 9
     var startMinute: Int = 0
@@ -29,9 +28,7 @@ struct ScheduleConfig: Codable {
     var endMinute: Int = 0
     var intervalMinutes: Int = 60
     var soundChoice: SoundChoice = .watchBeep
-    /// Ім'я альтернативного файлу в бандлі або в Library/Sounds
     var alternativeFileName: String = "custom_alert.caf"
-    /// Назва останнього імпортованого файлу для показу в інтерфейсі
     var importedDisplayName: String? = nil
 }
 
@@ -50,7 +47,6 @@ enum SoundLibrary {
         soundsDirectory.appendingPathComponent(fileName)
     }
 
-    /// Створює класичний подвійний «пік-пік» електронного наручного годинника (~4096 Гц)
     static func ensureWatchBeepExists() throws -> URL {
         let url = soundURL(for: watchBeepFileName)
         if FileManager.default.fileExists(atPath: url.path) {
@@ -118,7 +114,6 @@ enum SoundLibrary {
         return url
     }
 
-    /// Конвертує вибраний файл у Linear PCM .caf і обрізає до 29 секунд (ліміт сповіщень iOS — 30 с)
     static func importAlternativeSound(from sourceURL: URL) async throws -> URL {
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer {
@@ -236,7 +231,7 @@ final class ScheduleManager: ObservableObject {
             } else if let bundleURL = Bundle.main.url(forResource: fileName, withExtension: nil) {
                 urlToPlay = bundleURL
             } else {
-                statusText = "Файл \(fileName) не знайдено — імпортуйте його або додайте в проєкт"
+                statusText = "Файл " + fileName + " не знайдено"
                 return
             }
 
@@ -245,7 +240,7 @@ final class ScheduleManager: ObservableObject {
             previewPlayer = try AVAudioPlayer(contentsOf: urlToPlay)
             previewPlayer?.play()
         } catch {
-            statusText = "Не вдалося відтворити: \(error.localizedDescription)"
+            statusText = "Не вдалося відтворити: " + error.localizedDescription
         }
     }
 
@@ -255,9 +250,9 @@ final class ScheduleManager: ObservableObject {
             config.alternativeFileName = SoundLibrary.importedFileName
             config.importedDisplayName = url.lastPathComponent
             config.soundChoice = .customFile
-            statusText = "Імпортовано альтернативний сигнал: \(url.lastPathComponent)"
+            statusText = "Імпортовано: " + url.lastPathComponent
         } catch {
-            statusText = "Помилка імпорту: \(error.localizedDescription)"
+            statusText = "Помилка імпорту: " + error.localizedDescription
         }
     }
 
@@ -273,17 +268,18 @@ final class ScheduleManager: ObservableObject {
         }
 
         do {
-let granted = try await center.requestAuthorization(options: [.alert, .sound])
-guard granted else {
-statusText = "Немає дозволу на сповіщення в Параметрах iPhone"
-return
-}
-} catch {
-statusText = "Помилка дозволу: (error.localizedDescription)"
-return
-}
-let dates = computeUpcomingDates(limit: maxNotifications)
-guard !dates.isEmpty else {
+            let granted = try await center.requestAuthorization(options: [.alert, .sound])
+            guard granted else {
+                statusText = "Немає дозволу на сповіщення в Параметрах iPhone"
+                return
+            }
+        } catch {
+            statusText = "Помилка дозволу: " + error.localizedDescription
+            return
+        }
+
+        let dates = computeUpcomingDates(limit: maxNotifications)
+        guard let firstDate = dates.first else {
 statusText = "Перевірте вибрані дні та межі годин"
 return
 }
@@ -293,14 +289,16 @@ let calendar = Calendar.current
 for (index, date) in dates.enumerated() {
 let content = UNMutableNotificationContent()
 content.title = "Сигнал за розкладом"
-content.body = config.soundChoice == .watchBeep
-? "Сигнал наручного годинника"
-: "Альтернативний сигнал ((config.importedDisplayName ?? fileName))"
+if config.soundChoice == .watchBeep {
+content.body = "Сигнал наручного годинника"
+} else {
+content.body = "Альтернативний сигнал: " + (config.importedDisplayName ?? fileName)
+}
 content.sound = sound
 let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
 let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
 let request = UNNotificationRequest(
-identifier: "custom-sound-(index)",
+identifier: "custom-sound-" + String(index),
 content: content,
 trigger: trigger
 )
@@ -309,7 +307,7 @@ try? await center.add(request)
 let formatter = DateFormatter()
 formatter.locale = Locale(identifier: "uk_UA")
 formatter.dateFormat = "d MMM, HH:mm"
-statusText = "Заплановано (dates.count) сигналів ((fileName)). Найближчий: (formatter.string(from: dates[0]))"
+statusText = "Заплановано: " + String(dates.count) + ". Найближчий: " + formatter.string(from: firstDate)
 }
 private func computeUpcomingDates(limit: Int) -> [Date] {
 let step = max(1, config.intervalMinutes)
@@ -404,7 +402,7 @@ Section("Години та повтор") {
 DatePicker("Початок", selection: startTimeBinding, displayedComponents: .hourAndMinute)
 DatePicker("Кінець", selection: endTimeBinding, displayedComponents: .hourAndMinute)
 Stepper(
-"Кожні (manager.config.intervalMinutes) хв",
+"Кожні " + String(manager.config.intervalMinutes) + " хв",
 value: $manager.config.intervalMinutes,
 in: 5...360,
 step: 5
@@ -421,7 +419,7 @@ Button("Вибрати аудіо з «Файлів»") {
 isImportingAudio = true
 }
 if let imported = manager.config.importedDisplayName {
-Text("Завантажено: (imported) → custom_alert.caf")
+Text("Завантажено: " + imported + " → custom_alert.caf")
 .font(.footnote)
 .foregroundStyle(.secondary)
 }
@@ -452,7 +450,7 @@ if case let .success(urls) = result, let url = urls.first {
 Task { await manager.importSound(from: url) }
 }
 }
-.onChange(of: scenePhase) { _, newPhase in
+.onChange(of: scenePhase) { newPhase in
 if newPhase == .active && manager.config.isEnabled {
 Task { await manager.applySchedule() }
 }
