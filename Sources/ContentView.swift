@@ -7,12 +7,14 @@ enum SoundChoice: String, CaseIterable, Identifiable, Codable {
     case watchBeep
     case singleCrispBeep
     case tripleAlarm
-    case retroMelody
-    case softChime
-    case buzzerAlarm
     case quartzHourlyShifted
-    case radioTimePips
     case churchBell
+    case radioProminTimeSignal
+    case rapidDigitalBeep
+    case mechanicalWindupBell
+    case shortElectronicSnooze
+    case highPitchAlarmPulse
+    case rotaryTelephoneBell
     case customFile
 
     var id: String { rawValue }
@@ -25,18 +27,22 @@ enum SoundChoice: String, CaseIterable, Identifiable, Codable {
             return "Одиночний кварцовий сигнал"
         case .tripleAlarm:
             return "Потрійний будильник (пік-пік-пік)"
-        case .retroMelody:
-            return "Ретро-мелодія годинника (4 ноти)"
-        case .softChime:
-            return "М'який дзвіночок (2 тони)"
-        case .buzzerAlarm:
-            return "Будильник Buzzer (зумер)"
         case .quartzHourlyShifted:
             return "Щогодинний ретро-кварц (зміщена тональність)"
-        case .radioTimePips:
-            return "Радіосигнал часу (два коротких, один довгий)"
         case .churchBell:
             return "Церковний дзвін"
+        case .radioProminTimeSignal:
+            return "Щогодинний сигнал точного часу (Радіо Промінь)"
+        case .rapidDigitalBeep:
+            return "Швидкий цифровий сигнал (часті імпульси)"
+        case .mechanicalWindupBell:
+            return "Механічний будильник (цокання і дзвінок)"
+        case .shortElectronicSnooze:
+            return "Короткий електронний будильник (з клацанням)"
+        case .highPitchAlarmPulse:
+            return "Високий імпульсний сигнал (5 гудків)"
+        case .rotaryTelephoneBell:
+            return "Дисковий телефон (металевий дзвінок)"
         case .customFile:
             return "Альтернативний сигнал (свій файл)"
         }
@@ -50,18 +56,22 @@ enum SoundChoice: String, CaseIterable, Identifiable, Codable {
             return "single_beep"
         case .tripleAlarm:
             return "triple_alarm"
-        case .retroMelody:
-            return "retro_melody"
-        case .softChime:
-            return "soft_chime"
-        case .buzzerAlarm:
-            return "buzzer_alarm"
         case .quartzHourlyShifted:
             return "quartz_hourly_shifted"
-        case .radioTimePips:
-            return "radio_time_pips"
         case .churchBell:
             return "church_bell"
+        case .radioProminTimeSignal:
+            return "radio_promin_time"
+        case .rapidDigitalBeep:
+            return "rapid_digital_beep"
+        case .mechanicalWindupBell:
+            return "mechanical_windup_bell"
+        case .shortElectronicSnooze:
+            return "short_electronic_snooze"
+        case .highPitchAlarmPulse:
+            return "high_pitch_alarm_pulse"
+        case .rotaryTelephoneBell:
+            return "rotary_telephone_bell"
         case .customFile:
             return nil
         }
@@ -116,7 +126,12 @@ struct ScheduleConfig: Codable {
         endHour = try c.decodeIfPresent(Int.self, forKey: .endHour) ?? 18
         endMinute = try c.decodeIfPresent(Int.self, forKey: .endMinute) ?? 0
         intervalMinutes = try c.decodeIfPresent(Int.self, forKey: .intervalMinutes) ?? 60
-        soundChoice = try c.decodeIfPresent(SoundChoice.self, forKey: .soundChoice) ?? .watchBeep
+        if let rawChoice = try c.decodeIfPresent(String.self, forKey: .soundChoice),
+           let parsedChoice = SoundChoice(rawValue: rawChoice) {
+            soundChoice = parsedChoice
+        } else {
+            soundChoice = .watchBeep
+        }
         signalVolume = try c.decodeIfPresent(Double.self, forKey: .signalVolume) ?? 1.0
         alternativeFileName = try c.decodeIfPresent(String.self, forKey: .alternativeFileName) ?? "custom_alert.caf"
         importedDisplayName = try c.decodeIfPresent(String.self, forKey: .importedDisplayName)
@@ -174,10 +189,14 @@ enum SoundLibrary {
 
         if choice != .customFile {
             switch choice {
-            case .buzzerAlarm:
-                try renderBuzzerCaf(to: targetURL, gain: gain)
             case .churchBell:
                 try renderChurchBellCaf(to: targetURL, gain: gain)
+            case .mechanicalWindupBell:
+                try renderMechanicalWindupBellCaf(to: targetURL, gain: gain)
+            case .shortElectronicSnooze:
+                try renderShortElectronicSnoozeCaf(to: targetURL, gain: gain)
+            case .rotaryTelephoneBell:
+                try renderRotaryTelephoneBellCaf(to: targetURL, gain: gain)
             default:
                 let recipe = toneRecipe(for: choice)
                 try renderCaf(to: targetURL, duration: recipe.duration, notes: recipe.notes, masterGain: gain)
@@ -290,24 +309,6 @@ enum SoundLibrary {
                     ToneNote(start: 0.27, end: 0.335, frequency: 4186.0, harmonicMix: 0.22, gain: 0.66, fade: 0.003)
                 ]
             )
-        case .retroMelody:
-            return (
-                duration: 0.78,
-                notes: [
-                    ToneNote(start: 0.02, end: 0.15, frequency: 2093.0, harmonicMix: 0.15, gain: 0.62, fade: 0.006),
-                    ToneNote(start: 0.18, end: 0.31, frequency: 2637.0, harmonicMix: 0.15, gain: 0.62, fade: 0.006),
-                    ToneNote(start: 0.34, end: 0.47, frequency: 3136.0, harmonicMix: 0.15, gain: 0.62, fade: 0.006),
-                    ToneNote(start: 0.50, end: 0.68, frequency: 4186.0, harmonicMix: 0.15, gain: 0.64, fade: 0.008)
-                ]
-            )
-        case .softChime:
-            return (
-                duration: 0.72,
-                notes: [
-                    ToneNote(start: 0.02, end: 0.30, frequency: 1568.0, harmonicMix: 0.06, gain: 0.60, fade: 0.015),
-                    ToneNote(start: 0.26, end: 0.66, frequency: 2093.0, harmonicMix: 0.05, gain: 0.58, fade: 0.02)
-                ]
-            )
         case .quartzHourlyShifted:
             return (
                 duration: 0.34,
@@ -316,22 +317,50 @@ enum SoundLibrary {
                     ToneNote(start: 0.145, end: 0.21, frequency: 3520.0, harmonicMix: 0.20, gain: 0.66, fade: 0.003)
                 ]
             )
-        case .radioTimePips:
+        case .radioProminTimeSignal:
+            // Класичні 6 радіоімпульсів точного часу (1000 Гц): 5 коротких по 100 мс щосекунди + 6-й довгий 500 мс
             return (
-                duration: 1.55,
+                duration: 5.65,
                 notes: [
-                    ToneNote(start: 0.05, end: 0.15, frequency: 1000.0, harmonicMix: 0.02, gain: 0.68, fade: 0.005),
-                    ToneNote(start: 0.45, end: 0.55, frequency: 1000.0, harmonicMix: 0.02, gain: 0.68, fade: 0.005),
-                    ToneNote(start: 0.85, end: 1.35, frequency: 1000.0, harmonicMix: 0.02, gain: 0.72, fade: 0.008)
+                    ToneNote(start: 0.05, end: 0.15, frequency: 1000.0, harmonicMix: 0.015, gain: 0.66, fade: 0.005),
+                    ToneNote(start: 1.05, end: 1.15, frequency: 1000.0, harmonicMix: 0.015, gain: 0.66, fade: 0.005),
+                    ToneNote(start: 2.05, end: 2.15, frequency: 1000.0, harmonicMix: 0.015, gain: 0.66, fade: 0.005),
+                    ToneNote(start: 3.05, end: 3.15, frequency: 1000.0, harmonicMix: 0.015, gain: 0.66, fade: 0.005),
+                    ToneNote(start: 4.05, end: 4.15, frequency: 1000.0, harmonicMix: 0.015, gain: 0.66, fade: 0.005),
+                    ToneNote(start: 5.05, end: 5.55, frequency: 1000.0, harmonicMix: 0.015, gain: 0.72, fade: 0.008)
                 ]
             )
-        case .buzzerAlarm, .churchBell, .customFile:
+        case .rapidDigitalBeep:
+            // Серія частих електронних імпульсів будильника (~3200 Гц, 4 сек)
+            var notes: [ToneNote] = []
+            for group in 0..<4 {
+                let base = 0.04 + Double(group) * 0.98
+                for pulse in 0..<4 {
+                    let s = base + Double(pulse) * 0.125
+                    notes.append(
+                        ToneNote(start: s, end: s + 0.068, frequency: 3220.0, harmonicMix: 0.24, gain: 0.64, fade: 0.003)
+                    )
+                }
+            }
+            return (duration: 4.0, notes: notes)
+        case .highPitchAlarmPulse:
+            // 5 виразних високих імпульсів (~3840 Гц) із паузами по ~1 с
+            var notes: [ToneNote] = []
+            for i in 0..<5 {
+                let s = 0.18 + Double(i) * 1.04
+                notes.append(
+                    ToneNote(start: s, end: s + 0.44, frequency: 3840.0, harmonicMix: 0.20, gain: 0.66, fade: 0.004)
+                )
+            }
+            return (duration: 5.8, notes: notes)
+        case .churchBell, .mechanicalWindupBell, .shortElectronicSnooze, .rotaryTelephoneBell, .customFile:
             return (duration: 0.1, notes: [])
         }
     }
 
-    private static func renderBuzzerCaf(to url: URL, gain: Double) throws {
-        let duration: Double = 1.15
+    private static func renderMechanicalWindupBellCaf(to url: URL, gain: Double) throws {
+        // Компактна імітація механічного будильника: швидке цокання, серія ударів молоточка по чашах і фінальне клацання
+        let duration: Double = 6.5
         let frameCount = AVAudioFrameCount(sampleRate * duration)
 
         guard let format = AVAudioFormat(
@@ -348,31 +377,139 @@ enum SoundLibrary {
         }
 
         buffer.frameLength = frameCount
-        let bursts: [(start: Double, end: Double)] = [
-            (0.02, 0.48),
-            (0.60, 1.06)
-        ]
-        let fade: Double = 0.005
-        let baseFreq: Double = 240.0
+        let tickTimes: [Double] = (0..<12).map { 0.12 + Double($0) * 0.125 }
+            + (0..<8).map { 5.25 + Double($0) * 0.125 }
+        let strikeRate: Double = 22.0
+        let ringStart: Double = 1.75
+        let ringEnd: Double = 4.95
 
         for i in 0..<Int(frameCount) {
             let t = Double(i) / sampleRate
-            var sampleValue: Double = 0
+            var value: Double = 0
 
-            for burst in bursts where t >= burst.start && t <= burst.end {
-                let fadeIn = min(1.0, (t - burst.start) / fade)
-                let fadeOut = min(1.0, (burst.end - t) / fade)
-                let envelope = min(fadeIn, fadeOut)
-                let buzz = sin(2.0 * .pi * baseFreq * t)
-                    + 0.55 * sin(2.0 * .pi * (baseFreq * 3.0) * t)
-                    + 0.35 * sin(2.0 * .pi * (baseFreq * 5.0) * t)
-                    + 0.22 * sin(2.0 * .pi * (baseFreq * 7.0) * t)
-                let am = 0.78 + 0.22 * sin(2.0 * .pi * 32.0 * t)
-                sampleValue = buzz * 0.42 * am * envelope
-                break
+            for (idx, tick) in tickTimes.enumerated() {
+                let dt = t - tick
+                if dt >= 0 && dt < 0.025 {
+                    let f = idx % 2 == 0 ? 1950.0 : 1580.0
+                    value += sin(2.0 * .pi * f * dt) * exp(-210.0 * dt) * 0.34
+                }
             }
 
-            samples[i] = applyGainAndSoftLimit(sampleValue, gain: gain)
+            if t >= ringStart && t <= ringEnd + 0.35 {
+                let local = t - ringStart
+                let phase = (local * strikeRate).truncatingRemainder(dividingBy: 1.0) / strikeRate
+                let cupFreq = Int(local * strikeRate) % 2 == 0 ? 2560.0 : 2840.0
+                let env = t <= ringEnd ? exp(-36.0 * phase) : exp(-9.0 * (t - ringEnd))
+                let metallic = sin(2.0 * .pi * cupFreq * t)
+                    + 0.45 * sin(2.0 * .pi * (cupFreq * 1.47) * t)
+                    + 0.28 * sin(2.0 * .pi * (cupFreq * 2.13) * t)
+                value += metallic * 0.42 * env
+            }
+
+            samples[i] = applyGainAndSoftLimit(value, gain: gain)
+        }
+
+        try writePCMBuffer(buffer, to: url, sampleRate: sampleRate)
+    }
+
+    private static func renderShortElectronicSnoozeCaf(to url: URL, gain: Double) throws {
+        // Короткий сигнал електронного будильника з легким клацанням кнопки на початку й у кінці
+        let duration: Double = 4.2
+        let frameCount = AVAudioFrameCount(sampleRate * duration)
+
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: false
+        ),
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount),
+        let samples = buffer.int16ChannelData?[0] else {
+            throw NSError(domain: "SoundLibrary", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Не вдалося підготувати аудіобуфер"
+            ])
+        }
+
+        buffer.frameLength = frameCount
+        let clicks: [Double] = [0.06, 3.85]
+        let groups: [Double] = [0.65, 1.65, 2.65]
+
+        for i in 0..<Int(frameCount) {
+            let t = Double(i) / sampleRate
+            var value: Double = 0
+
+            for click in clicks {
+                let dt = t - click
+                if dt >= 0 && dt < 0.03 {
+                    value += sin(2.0 * .pi * 1250.0 * dt) * exp(-170.0 * dt) * 0.42
+                }
+            }
+
+            for groupStart in groups {
+                for p in 0..<4 {
+                    let start = groupStart + Double(p) * 0.135
+                    let end = start + 0.065
+                    if t >= start && t <= end {
+                        let fadeIn = min(1.0, (t - start) / 0.003)
+                        let fadeOut = min(1.0, (end - t) / 0.003)
+                        let env = min(fadeIn, fadeOut)
+                        let tone = sin(2.0 * .pi * 3450.0 * t) + 0.22 * sin(2.0 * .pi * 10350.0 * t)
+                        value += tone * 0.58 * env
+                    }
+                }
+            }
+
+            samples[i] = applyGainAndSoftLimit(value, gain: gain)
+        }
+
+        try writePCMBuffer(buffer, to: url, sampleRate: sampleRate)
+    }
+
+    private static func renderRotaryTelephoneBellCaf(to url: URL, gain: Double) throws {
+        // Дзвінка трель старого дискового телефону (~16.5 Гц ударів по двох металевих чашах) із післязвучанням
+        let duration: Double = 5.4
+        let frameCount = AVAudioFrameCount(sampleRate * duration)
+
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: false
+        ),
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount),
+        let samples = buffer.int16ChannelData?[0] else {
+            throw NSError(domain: "SoundLibrary", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Не вдалося підготувати аудіобуфер"
+            ])
+        }
+
+        buffer.frameLength = frameCount
+        let ringEnd: Double = 3.85
+        let hammerRate: Double = 16.5
+
+        for i in 0..<Int(frameCount) {
+            let t = Double(i) / sampleRate
+            var value: Double = 0
+
+            if t >= 0.05 {
+                let active = t - 0.05
+                let step = active * hammerRate
+                let cupA = Int(step) % 2 == 0
+                let baseF = cupA ? 2180.0 : 2490.0
+                let phase = step.truncatingRemainder(dividingBy: 1.0) / hammerRate
+                let env: Double
+                if t <= ringEnd {
+                    env = 0.35 + 0.65 * exp(-28.0 * phase)
+                } else {
+                    env = exp(-3.4 * (t - ringEnd))
+                }
+                let ring = sin(2.0 * .pi * baseF * active)
+                    + 0.42 * sin(2.0 * .pi * (baseF * 1.52) * active)
+                    + 0.25 * sin(2.0 * .pi * (baseF * 2.08) * active)
+                value = ring * 0.44 * env
+            }
+
+            samples[i] = applyGainAndSoftLimit(value, gain: gain)
         }
 
         try writePCMBuffer(buffer, to: url, sampleRate: sampleRate)
