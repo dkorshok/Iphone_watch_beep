@@ -280,181 +280,202 @@ final class ScheduleManager: ObservableObject {
 
         let dates = computeUpcomingDates(limit: maxNotifications)
         guard let firstDate = dates.first else {
-statusText = "Перевірте вибрані дні та межі годин"
-return
+            statusText = "Перевірте вибрані дні та межі годин"
+            return
+        }
+
+        let fileName = activeSoundFileName
+        let sound = UNNotificationSound(named: UNNotificationSoundName(fileName))
+        let calendar = Calendar.current
+
+        for (index, date) in dates.enumerated() {
+            let content = UNMutableNotificationContent()
+            content.title = "Сигнал за розкладом"
+            if config.soundChoice == .watchBeep {
+                content.body = "Сигнал наручного годинника"
+            } else {
+                content.body = "Альтернативний сигнал: " + (config.importedDisplayName ?? fileName)
+            }
+            content.sound = sound
+
+            let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+            let request = UNNotificationRequest(
+                identifier: "custom-sound-" + String(index),
+                content: content,
+                trigger: trigger
+            )
+            try? await center.add(request)
+        }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "uk_UA")
+        formatter.dateFormat = "d MMM, HH:mm"
+        statusText = "Заплановано: " + String(dates.count) + ". Найближчий: " + formatter.string(from: firstDate)
+    }
+
+    private func computeUpcomingDates(limit: Int) -> [Date] {
+        let step = max(1, config.intervalMinutes)
+        let startTotal = config.startHour * 60 + config.startMinute
+        let endTotal = config.endHour * 60 + config.endMinute
+        guard startTotal <= endTotal, !config.selectedWeekdays.isEmpty else {
+            return []
+        }
+
+        let calendar = Calendar.current
+        let now = Date()
+        let todayStart = calendar.startOfDay(for: now)
+        var result: [Date] = []
+
+        for dayOffset in 0..<35 {
+            guard let day = calendar.date(byAdding: .day, value: dayOffset, to: todayStart) else { continue }
+            let weekday = calendar.component(.weekday, from: day)
+            guard config.selectedWeekdays.contains(weekday) else { continue }
+
+            var minuteOfDay = startTotal
+            while minuteOfDay <= endTotal {
+                let hour = minuteOfDay / 60
+                let minute = minuteOfDay % 60
+                if let fireDate = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day),
+                   fireDate > now {
+                    result.append(fireDate)
+                    if result.count >= limit {
+                        return result
+                    }
+                }
+                minuteOfDay += step
+            }
+        }
+        return result
+    }
 }
-let fileName = activeSoundFileName
-let sound = UNNotificationSound(named: UNNotificationSoundName(fileName))
-let calendar = Calendar.current
-for (index, date) in dates.enumerated() {
-let content = UNMutableNotificationContent()
-content.title = "Сигнал за розкладом"
-if config.soundChoice == .watchBeep {
-content.body = "Сигнал наручного годинника"
-} else {
-content.body = "Альтернативний сигнал: " + (config.importedDisplayName ?? fileName)
-}
-content.sound = sound
-let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
-let request = UNNotificationRequest(
-identifier: "custom-sound-" + String(index),
-content: content,
-trigger: trigger
-)
-try? await center.add(request)
-}
-let formatter = DateFormatter()
-formatter.locale = Locale(identifier: "uk_UA")
-formatter.dateFormat = "d MMM, HH:mm"
-statusText = "Заплановано: " + String(dates.count) + ". Найближчий: " + formatter.string(from: firstDate)
-}
-private func computeUpcomingDates(limit: Int) -> [Date] {
-let step = max(1, config.intervalMinutes)
-let startTotal = config.startHour * 60 + config.startMinute
-let endTotal = config.endHour * 60 + config.endMinute
-guard startTotal <= endTotal, !config.selectedWeekdays.isEmpty else { return [] }
-let calendar = Calendar.current
-let now = Date()
-let todayStart = calendar.startOfDay(for: now)
-var result: [Date] = []
-for dayOffset in 0..<35 {
-guard let day = calendar.date(byAdding: .day, value: dayOffset, to: todayStart) else { continue }
-let weekday = calendar.component(.weekday, from: day)
-guard config.selectedWeekdays.contains(weekday) else { continue }
-var minuteOfDay = startTotal
-while minuteOfDay <= endTotal {
-let hour = minuteOfDay / 60
-let minute = minuteOfDay % 60
-if let fireDate = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day),
-fireDate > now {
-result.append(fireDate)
-if result.count >= limit {
-return result
-}
-}
-minuteOfDay += step
-}
-}
-return result
-}
-}
+
 struct ContentView: View {
-@StateObject private var manager = ScheduleManager()
-@Environment(.scenePhase) private var scenePhase
-@State private var isImportingAudio = false
-private let weekdays: [(id: Int, short: String)] = [
-(2, "Пн"), (3, "Вт"), (4, "Ср"), (5, "Чт"), (6, "Пт"), (7, "Сб"), (1, "Нд")
-]
-private var startTimeBinding: Binding {
-Binding(
-get: {
-Calendar.current.date(bySettingHour: manager.config.startHour, minute: manager.config.startMinute, second: 0, of: Date()) ?? Date()
-},
-set: { newDate in
-let c = Calendar.current.dateComponents([.hour, .minute], from: newDate)
-manager.config.startHour = c.hour ?? 9
-manager.config.startMinute = c.minute ?? 0
-}
-)
-}
-private var endTimeBinding: Binding {
-Binding(
-get: {
-Calendar.current.date(bySettingHour: manager.config.endHour, minute: manager.config.endMinute, second: 0, of: Date()) ?? Date()
-},
-set: { newDate in
-let c = Calendar.current.dateComponents([.hour, .minute], from: newDate)
-manager.config.endHour = c.hour ?? 18
-manager.config.endMinute = c.minute ?? 0
-}
-)
-}
-var body: some View {
-NavigationStack {
-Form {
-Section {
-Toggle("Увімкнути розклад", isOn: $manager.config.isEnabled)
-}
-Section("Дні тижня") {
-HStack(spacing: 6) {
-ForEach(weekdays, id: .id) { day in
-let isSelected = manager.config.selectedWeekdays.contains(day.id)
-Button {
-if isSelected {
-manager.config.selectedWeekdays.remove(day.id)
-} else {
-manager.config.selectedWeekdays.insert(day.id)
-}
-} label: {
-Text(day.short)
-.font(.caption.bold())
-.frame(maxWidth: .infinity, minHeight: 36)
-.background(isSelected ? Color.accentColor : Color.secondary.opacity(0.15))
-.foregroundStyle(isSelected ? .white : .primary)
-.clipShape(RoundedRectangle(cornerRadius: 8))
-}
-.buttonStyle(.plain)
-}
-}
-}
-Section("Години та повтор") {
-DatePicker("Початок", selection: startTimeBinding, displayedComponents: .hourAndMinute)
-DatePicker("Кінець", selection: endTimeBinding, displayedComponents: .hourAndMinute)
-Stepper(
-"Кожні " + String(manager.config.intervalMinutes) + " хв",
-value: $manager.config.intervalMinutes,
-in: 5...360,
-step: 5
-)
-}
-Section("Звуковий сигнал") {
-Picker("Тип сигналу", selection: $manager.config.soundChoice) {
-ForEach(SoundChoice.allCases) { choice in
-Text(choice.title).tag(choice)
-}
-}
-if manager.config.soundChoice == .customFile {
-Button("Вибрати аудіо з «Файлів»") {
-isImportingAudio = true
-}
-if let imported = manager.config.importedDisplayName {
-Text("Завантажено: " + imported + " → custom_alert.caf")
-.font(.footnote)
-.foregroundStyle(.secondary)
-}
-TextField("Або ім'я файлу в бандлі (custom_alert.caf)", text: $manager.config.alternativeFileName)
-.textInputAutocapitalization(.never)
-.autocorrectionDisabled()
-}
-Button("Прослухати поточний сигнал") {
-manager.previewActiveSound()
-}
-}
-Section {
-Button("Зберегти й оновити розклад") {
-Task { await manager.applySchedule() }
-}
-Text(manager.statusText)
-.font(.footnote)
-.foregroundStyle(.secondary)
-}
-}
-.navigationTitle("Графік звуку")
-.fileImporter(
-isPresented: $isImportingAudio,
-allowedContentTypes: [.audio],
-allowsMultipleSelection: false
-) { result in
-if case let .success(urls) = result, let url = urls.first {
-Task { await manager.importSound(from: url) }
-}
-}
-.onChange(of: scenePhase) { newPhase in
-if newPhase == .active && manager.config.isEnabled {
-Task { await manager.applySchedule() }
-}
-}
-}
-}
+    @StateObject private var manager = ScheduleManager()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isImportingAudio = false
+
+    private let weekdays: [(id: Int, short: String)] = [
+        (2, "Пн"), (3, "Вт"), (4, "Ср"), (5, "Чт"), (6, "Пт"), (7, "Сб"), (1, "Нд")
+    ]
+
+    private var startTimeBinding: Binding<Date> {
+        Binding(
+            get: {
+                Calendar.current.date(bySettingHour: manager.config.startHour, minute: manager.config.startMinute, second: 0, of: Date()) ?? Date()
+            },
+            set: { newDate in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                manager.config.startHour = c.hour ?? 9
+                manager.config.startMinute = c.minute ?? 0
+            }
+        )
+    }
+
+    private var endTimeBinding: Binding<Date> {
+        Binding(
+            get: {
+                Calendar.current.date(bySettingHour: manager.config.endHour, minute: manager.config.endMinute, second: 0, of: Date()) ?? Date()
+            },
+            set: { newDate in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                manager.config.endHour = c.hour ?? 18
+                manager.config.endMinute = c.minute ?? 0
+            }
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("Увімкнути розклад", isOn: $manager.config.isEnabled)
+                }
+
+                Section("Дні тижня") {
+                    HStack(spacing: 6) {
+                        ForEach(weekdays, id: \.id) { day in
+                            let isSelected = manager.config.selectedWeekdays.contains(day.id)
+                            Button {
+                                if isSelected {
+                                    manager.config.selectedWeekdays.remove(day.id)
+                                } else {
+                                    manager.config.selectedWeekdays.insert(day.id)
+                                }
+                            } label: {
+                                Text(day.short)
+                                    .font(.caption.bold())
+                                    .frame(maxWidth: .infinity, minHeight: 36)
+                                    .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.15))
+                                    .foregroundStyle(isSelected ? .white : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Section("Години та повтор") {
+                    DatePicker("Початок", selection: startTimeBinding, displayedComponents: .hourAndMinute)
+                    DatePicker("Кінець", selection: endTimeBinding, displayedComponents: .hourAndMinute)
+                    Stepper(
+                        "Кожні " + String(manager.config.intervalMinutes) + " хв",
+                        value: $manager.config.intervalMinutes,
+                        in: 5...360,
+                        step: 5
+                    )
+                }
+
+                Section("Звуковий сигнал") {
+                    Picker("Тип сигналу", selection: $manager.config.soundChoice) {
+                        ForEach(SoundChoice.allCases) { choice in
+                            Text(choice.title).tag(choice)
+                        }
+                    }
+
+                    if manager.config.soundChoice == .customFile {
+                        Button("Вибрати аудіо з «Файлів»") {
+                            isImportingAudio = true
+                        }
+                        if let imported = manager.config.importedDisplayName {
+                            Text("Завантажено: " + imported + " → custom_alert.caf")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        TextField("Або ім'я файлу в бандлі (custom_alert.caf)", text: $manager.config.alternativeFileName)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+
+                    Button("Прослухати поточний сигнал") {
+                        manager.previewActiveSound()
+                    }
+                }
+
+                Section {
+                    Button("Зберегти й оновити розклад") {
+                        Task { await manager.applySchedule() }
+                    }
+                    Text(manager.statusText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Графік звуку")
+            .fileImporter(
+                isPresented: $isImportingAudio,
+                allowedContentTypes: [.audio],
+                allowsMultipleSelection: false
+            ) { result in
+                if case let .success(urls) = result, let url = urls.first {
+                    Task { await manager.importSound(from: url) }
+                }
+            }
+            .onChange(of: scenePhase) { newPhase in
+                if newPhase == .active && manager.config.isEnabled {
+                    Task { await manager.applySchedule() }
+                }
+            }
+        }
+    }
 }
